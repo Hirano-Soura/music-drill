@@ -39,6 +39,8 @@
     if (p.oct == null) throw new Error("オクターブの無い音に番号はありません: " + key(p));
     return 12 * (p.oct + 1) + SEMI[p.step] + p.alt;
   }
+  // 周波数（Hz）。十二平均律で A4 = 440 Hz（音を鳴らす 音.js が使う）
+  function freq(p, a4) { return (a4 || 440) * Math.pow(2, (midi(p) - 69) / 12); }
   // 文字の上での高さ（C4 = 28。白鍵を 1 つずつ数える）。五線の位置と度数はこれで数える
   function dia(p) { p = parse(p); return 7 * p.oct + p.step; }
   function fromDia(d, alt) { return pitch(mod(d, 7), alt || 0, Math.floor(d / 7)); }
@@ -321,7 +323,7 @@
 
   var T = {
     LETTERS: LETTERS, SYSTEMS: SYSTEMS, CLEFS: CLEFS, CHORDS: CHORDS, SOLFEGE: SOLFEGE,
-    parse: parse, key: key, cls: cls, midi: midi, dia: dia, fromDia: fromDia, same: same, name: name,
+    parse: parse, key: key, cls: cls, midi: midi, freq: freq, dia: dia, fromDia: fromDia, same: same, name: name,
     staffPos: staffPos, placeOf: placeOf, ledgers: ledgers, pitchAt: pitchAt, clef: clef,
     interval: interval, parseInterval: parseInterval, intervalName: intervalName, transpose: transpose,
     compareIntervals: compareIntervals,

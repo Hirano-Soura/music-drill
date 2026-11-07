@@ -60,14 +60,16 @@
   //   all(range) … 範囲の宣言から作れる問いの全部（メロディのように数えきれないものは見本 n 問）
   var TYPES = {};
 
-  // 単音: 五線の 1 音 → 音名
+  // 単音: 五線の 1 音 → 音名。spec.octave なら、オクターブの番号まで答える（C4 と C5 を区別する。計画 48-1 第7段）
   TYPES.note = {
     all: function (r) {
       var s = r.spec, ps = between(s.low, s.high, s.accidentals ? [-1, 0, 1] : [0], s.rare);
-      var choices = uniqKeys(ps).sort(byLetter);
+      var id = function (p) { return s.octave ? T.key(p) : T.key(T.cls(p)); };
+      // 番号まで答えるときの選択肢は低い順（between が低い順に作る）。番号なしは文字の順
+      var choices = s.octave ? ps.map(id) : uniqKeys(ps).sort(byLetter);
       return ps.map(function (p) {
-        return {type: "note", target: "note:" + s.clef + ":" + T.key(p), clef: s.clef, fifths: 0, staff: [[p]],
-          prompt: null, choices: choices, answer: T.key(T.cls(p)), accept: [T.key(T.cls(p))]};
+        return {type: "note", target: "note:" + s.clef + ":" + T.key(p), clef: s.clef, fifths: 0, staff: [[p]], octave: !!s.octave,
+          prompt: null, choices: choices, answer: id(p), accept: [id(p)]};
       });
     }
   };
@@ -176,7 +178,7 @@
         });
         var wrong = shuffle(cands.filter(function (x, i) { return x !== ans && cands.indexOf(x) === i && x.split(",").length === tones.length; }), rand).slice(0, 3);
         var staff = s.show === "staff" ? [T.voicing(c, s.low || "C4")] : [];
-        return {type: "chord-tones", target: "chord-tones:" + c, clef: s.clef, fifths: 0, staff: staff,
+        return {type: "chord-tones", target: "chord-tones:" + c, chord: c, clef: s.clef, fifths: 0, staff: staff,
           prompt: s.show === "staff" ? null : {kind: "chord", value: c}, choices: shuffle([ans].concat(wrong), rand), answer: ans, accept: [ans]};
       });
     }
@@ -213,7 +215,7 @@
   // ---- 表記に合わせた文字（画面が使う） ----
   function signLabel(n) { n = +n; return n === 0 ? "なし" : (n > 0 ? "♯" : "♭") + " " + Math.abs(n); }
   function label(q, id, sys) {
-    if (q.type === "note") return T.name(id, sys);
+    if (q.type === "note") return T.name(id, sys, q.octave);
     if (q.type === "keysig") {
       if (q.dir === "read") return T.keyName(T.keyAt(+id, "major"), sys) + " ／ " + T.keyName(T.keyAt(+id, "minor"), sys);
       return signLabel(id);
@@ -231,6 +233,54 @@
     return "";
   }
   function isCorrect(q, id) { return q.accept.indexOf(id) >= 0; }
+
+  // ---- 音（何をどの順で鳴らすか。計画 48-1 第5段） ----
+  //   返す形: [{t: 鳴らし始め（秒）, d: 長さ（秒）, notes: [オクターブつきの音]}]。周波数は理論.js の freq、鳴らすのは 音.js
+  //   種類ごと: 単音 = その音 / 音程 = 1 音ずつの後に同時 / メロディ = 左から順 / 和音 = 下から分散の後に同時 /
+  //   調号 = その調の音階を主音から上がって主和音 / それ以外（要点の譜例）= 列を左から順（和音の列は同時）
+  function byPitch(a, b) { return T.midi(a) - T.midi(b); }
+  function arpeggio(notes, t0) {
+    var ns = notes.slice().sort(byPitch), out = [], t = t0 || 0;
+    ns.forEach(function (p, i) { out.push({t: t + i * 0.25, d: 0.45, notes: [p]}); });
+    out.push({t: t + ns.length * 0.25 + 0.15, d: 1.6, notes: ns});
+    return out;
+  }
+  function columns(staff) {
+    var out = [], t = 0;
+    staff.forEach(function (col) {
+      var chord = col.length > 1;
+      out.push({t: t, d: chord ? 1.0 : 0.5, notes: col.slice()});
+      t += chord ? 1.1 : 0.55;
+    });
+    return out;
+  }
+  // その調の音階（主音から上の主音まで 8 音）。主音は、音部記号の第1線の 2 つ下（ト音記号なら C4）以上で最も低い所に置く
+  function scaleNotes(k, clefId) {
+    var x = T.parseKey(k), sc = T.scale(k), start = T.dia(T.clef(clefId).bottom) - 2;
+    var tonic = start + (((x.tonic.step - start) % 7) + 7) % 7;
+    return sc.concat([sc[0]]).map(function (p, i) { var q = T.fromDia(tonic + i); q.alt = p.alt; return q; });
+  }
+  function sound(q) {
+    if (q.type === "note") return [{t: 0, d: 1.4, notes: [q.staff[0][0]]}];
+    if (q.type === "interval") {
+      var a = q.staff[0][0], b = q.staff[1][0];
+      return [{t: 0, d: 0.55, notes: [a]}, {t: 0.65, d: 0.55, notes: [b]}, {t: 1.35, d: 1.6, notes: [a, b]}];
+    }
+    if (q.type === "melody") {
+      return q.staff.map(function (col, i) { return {t: i * 0.42, d: i === q.staff.length - 1 ? 0.9 : 0.45, notes: col.slice()}; });
+    }
+    if (q.type === "chord-tones" || q.type === "chord-name") {
+      return arpeggio(q.staff.length ? q.staff[0] : T.voicing(q.chord, "C4"));
+    }
+    if (q.type === "keysig") {
+      var k = q.dir === "read" ? T.keyAt(q.fifths, "major") : q.prompt.value, ns = scaleNotes(k, q.clef);
+      var out = ns.map(function (p, i) { return {t: i * 0.22, d: 0.3, notes: [p]}; });
+      var tri = T.voicing(T.chordName(T.parseKey(k).tonic, T.parseKey(k).mode === "minor" ? "m" : ""), ns[0]);
+      out.push({t: ns.length * 0.22 + 0.15, d: 1.6, notes: tri});
+      return out;
+    }
+    return columns(q.staff);
+  }
 
   // ---- 記録と出す順 ----
   //   記録は「種類×対象」(target) ごとの {ok, ms} の並び。ms はメロディなら 1 音あたり
@@ -259,8 +309,86 @@
     return qs[qs.length - 1];
   }
 
+  // ---- 要点の画面（範囲の前のクッション。計画 48-1 第6段） ----
+  //   データの intro は部品の並び: 文字列 = 段落 / {list: [...]} = 箇条 / {head, rows} = 表 / {table: 種類, ...} = 計算で作る表 /
+  //   {staff: {clef, fifths, notes: [[音...], ...], names, caption}} = 鳴らせる譜例（notes が空なら調号だけを描き、その長調の音階を鳴らす）
+  //   音の事実（線と間の音・調号の調・度数の半音の数・コードの構成音）はデータに書かず、TABLES が理論.js から計算する（LD-1）
+  var PLACE_JA = {"line": "第%線", "space": "第%間", "below-line": "下第%線", "below-space": "下第%間", "above-line": "上第%線", "above-space": "上第%間"};
+  function placeText(pos) { var w = T.placeOf(pos); return PLACE_JA[w.where].replace("%", w.n); }
+  var TABLES = {
+    // 音部記号ごとの、線と間の音（下から）
+    lines: function (o, sys) {
+      return {head: ["記号", "線（下から）", "間（下から）"], rows: (o.clefs || ["treble", "bass"]).map(function (c) {
+        var at = function (ps) { return ps.map(function (pos) { return T.name(T.pitchAt(pos, c), sys, true); }).join(" "); };
+        return [T.clef(c).label, at([0, 2, 4, 6, 8]), at([1, 3, 5, 7])];
+      })};
+    },
+    // ある音が、音部記号ごとに五線のどこに来るか
+    place: function (o, sys) {
+      return {head: ["記号", T.name(o.note, sys, true) + " の位置"], rows: (o.clefs || Object.keys(T.CLEFS)).map(function (c) {
+        return [T.clef(c).label, placeText(T.staffPos(o.note, c))];
+      })};
+    },
+    // 調号の数 → 長調と平行調の短調（なし、♯ 1〜max、♭ 1〜max の順）
+    keysig: function (o, sys) {
+      var ns = [0];
+      for (var i = 1; i <= o.max; i++) ns.push(i);
+      for (i = 1; i <= o.max; i++) ns.push(-i);
+      return {head: ["調号", "長調", "短調（平行調）"], rows: ns.map(function (n) {
+        return [signLabel(n), T.keyName(T.keyAt(n, "major"), sys), T.keyName(T.keyAt(n, "minor"), sys)];
+      })};
+    },
+    // 度数: 名前・半音の数・from からの例
+    intervals: function (o, sys) {
+      var from = o.from || "C4";
+      return {head: ["度数", "半音の数", T.name(from, sys) + " から"], rows: o.names.map(function (s) {
+        var to = T.transpose(from, s);
+        return [T.intervalName(s, "ja"), String(T.interval(from, to).semis), T.name(from, sys) + " → " + T.name(to, sys)];
+      })};
+    },
+    // コードの種類: 名前・構成音・根音からの度数
+    chords: function (o, sys) {
+      return {head: ["コード", "構成音", "根音からの度数"], rows: o.types.map(function (sym) {
+        var c = T.chordName(o.root || "C", sym);
+        return [c, T.chordTones(c).map(function (p) { return T.name(p, sys); }).join(" "),
+          T.chordType(sym).tones.map(function (iv) { return T.intervalName(iv, "ja"); }).join("・")];
+      })};
+    }
+  };
+  function table(part, sys) {
+    if (!TABLES[part.table]) throw new Error("要点の表の種類がありません: " + part.table);
+    return TABLES[part.table](part, sys);
+  }
+  // 譜例を、五線に描けて鳴らせる問いの形にする
+  function exampleQ(st) {
+    var staff = (st.notes || []).map(function (col) { return col.map(T.parse); });
+    return {type: staff.length ? "example" : "keysig", dir: "read", target: "example", clef: st.clef, fifths: st.fifths || 0,
+      staff: staff, names: st.names || null, caption: st.caption || ""};
+  }
+  // 譜例の列の下に書く文字（names: class = 音名 / octave = オクターブ番号つき / chord = コード名 / interval = 2 音の度数）
+  function columnLabels(q, sys) {
+    if (!q.names) return null;
+    return q.staff.map(function (col) {
+      if (q.names === "chord") return T.identify(col).join(" ／ ");
+      if (q.names === "interval") return col.length === 2 ? T.intervalName(T.interval(col[0], col[1]).name, "ja") : "";
+      return col.map(function (p) { return T.name(p, sys, q.names === "octave"); }).join(" ");
+    });
+  }
+  // 範囲の見本: 単音なら範囲の幹音を全部（名前つき）、ほかの種類は例題を 1 問（範囲の id で決まるので、開くたびに同じ）
+  function preview(r) {
+    var s = r.spec;
+    if (r.type === "note") {
+      return {type: "example", target: "example", clef: s.clef, fifths: 0, names: s.octave ? "octave" : "class",
+        staff: between(s.low, s.high, [0]).map(function (p) { return [p]; }),
+        caption: s.accidentals ? "このほかに ♯・♭ の付いた音も出る" : ""};
+    }
+    var qs = all(r, 12);
+    return qs[Math.floor(rng(hash(r.id))() * qs.length)];
+  }
+
   G.MusicDrill = {
     TYPES: TYPES, all: all, rng: rng, hash: hash, label: label, promptText: promptText, isCorrect: isCorrect,
-    status: status, weight: weight, pick: pick, median: median
+    status: status, weight: weight, pick: pick, median: median, sound: sound, scaleNotes: scaleNotes,
+    TABLES: TABLES, table: table, placeText: placeText, exampleQ: exampleQ, columnLabels: columnLabels, preview: preview
   };
 })(typeof window !== "undefined" ? window : this);

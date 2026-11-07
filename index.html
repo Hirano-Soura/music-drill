@@ -66,6 +66,15 @@
   table.st{width:100%;border-collapse:collapse;font-size:13px}
   table.st td{border-top:1px solid var(--line);padding:4px 6px}
   table.st td.n{text-align:right;color:var(--fg2)}
+  .dhead{display:flex;justify-content:space-between;align-items:center;gap:8px}
+  .btn.play{min-width:64px}
+  .ip{font-size:14px;color:var(--fg2);margin:0 0 10px}
+  .ex{margin:0 0 6px}
+  table.it{width:100%;border-collapse:collapse;font-size:13px;margin:0 0 12px}
+  table.it th{text-align:left;color:var(--fg3);font-weight:normal;padding:4px 6px;border-bottom:1px solid var(--line)}
+  table.it td{border-top:1px solid var(--line);padding:4px 6px;color:var(--fg2)}
+  .pq{text-align:center;font-size:15px;margin:2px 0 4px}
+  .pa{text-align:center;font-size:15px;color:var(--ok);margin:0 0 4px}
 </style>
 </head>
 <body>
@@ -84,6 +93,8 @@
     <div class="card">
       <h2>音名の表記</h2>
       <div class="row" id="sysChips" style="margin:0"></div>
+      <h2 style="margin-top:12px">音</h2>
+      <div class="row" id="soundChips" style="margin:0"></div>
     </div>
 
     <div id="groups"></div>
@@ -93,13 +104,26 @@
     </div>
   </section>
 
+  <!-- 要点（範囲の前のクッション） -->
+  <section id="intro" class="hidden">
+    <button class="back" data-go="home">← 範囲の一覧</button>
+    <h1 id="iTitle"></h1>
+    <p class="sub" id="iSub"></p>
+    <div class="card">
+      <p class="muted" id="iStatus" style="margin:0 0 8px"></p>
+      <button class="btn primary block" id="startBtn"></button>
+    </div>
+    <div class="card"><h2 id="iPrevHead"></h2><div id="iPrev"></div></div>
+    <div class="card"><h2 id="iBodyHead"></h2><div id="iBody"></div></div>
+  </section>
+
   <!-- 出題 -->
   <section id="drill" class="hidden">
-    <button class="back" data-go="home">← やめる</button>
+    <button class="back" data-go="intro">← やめる</button>
     <div class="meta"><span id="dMeta"></span><span id="dScore"></span></div>
     <div class="prog"><i id="dProg"></i></div>
     <div class="card">
-      <div class="muted" id="dRange"></div>
+      <div class="dhead"><span class="muted" id="dRange"></span><button class="btn sm play" id="playBtn">▶ 音</button></div>
       <div class="staff" id="dStaff"></div>
       <div class="ask" id="dAsk"></div>
       <div class="choices" id="dChoices"></div>
@@ -135,7 +159,9 @@ window.__addMusic = function(o){
 </script>
 <script src="理論.js"></script>
 <script src="出題.js"></script>
+<script src="音.js"></script>
 <script src="データ/portal.js"></script>
+<script src="データ/group_octave.js"></script>
 <script src="データ/group_note.js"></script>
 <script src="データ/group_keysig.js"></script>
 <script src="データ/group_interval.js"></script>
@@ -143,8 +169,10 @@ window.__addMusic = function(o){
 <script src="データ/group_chord.js"></script>
 <script>
 (function(){
-  var T = window.MusicTheory, D = window.MusicDrill;
+  var T = window.MusicTheory, D = window.MusicDrill, S = window.MusicSound;
   var KEY = "music-v1";
+  // 音の鳴らし方（計画 48-1 の決定5）。先頭が既定
+  var SOUND_MODES = [{id:"after", label:"答えたら鳴らす"}, {id:"always", label:"出題時も鳴らす"}, {id:"off", label:"鳴らさない"}];
   GROUPS.sort(function(a,b){ return a.order - b.order; });
   var RANGES = [], BY_RANGE = {};
   GROUPS.forEach(function(g){ g.ranges.forEach(function(r){ r.group = g; RANGES.push(r); BY_RANGE[r.id] = r; }); });
@@ -152,7 +180,7 @@ window.__addMusic = function(o){
   // ---- 保存（file:// やプライベートモードで失敗しても動くように） ----
   //   log … 範囲ごとの回答の並び {t: target, ok: 1/0, ms}。苦手は target（種類×対象）ごとに数える
   var LOG_MAX = 400;
-  var state = { sys: T.SYSTEMS[0].id, log: {} };
+  var state = { sys: T.SYSTEMS[0].id, sound: SOUND_MODES[0].id, log: {} };
   try {
     var raw = localStorage.getItem(KEY);
     if (raw){ var s = JSON.parse(raw); for (var k in s) state[k] = s[k]; }
@@ -180,15 +208,16 @@ window.__addMusic = function(o){
   }
 
   // ---- 画面の切り替え ----
-  var VIEWS = ["home","drill","result"];
+  var VIEWS = ["home","intro","drill","result"];
   function show(v){
     VIEWS.forEach(function(x){ $(x).classList.toggle("hidden", x!==v); });
     if (v==="home") renderHome();
+    if (v==="intro") renderIntro(cur.range);
     window.scrollTo(0,0);
   }
   document.addEventListener("click", function(e){
     var g = e.target.getAttribute && e.target.getAttribute("data-go");
-    if (g) { stopTimer(); show(g); }
+    if (g) { stopTimer(); S.stop(); show(g); }
   });
 
   // ---- 五線（自前の SVG。計画 §3 決定2） ----
@@ -203,8 +232,8 @@ window.__addMusic = function(o){
     if (text != null) e.textContent = text;
     return e;
   }
-  // q.staff の列を描く。colors は列ごとの色（メロディで、答えた音・いま答える音を塗る）
-  function drawStaff(q, colors){
+  // q.staff の列を描く。colors は列ごとの色（メロディで、答えた音・いま答える音を塗る）。labels は列の下に書く文字（要点の譜例）
+  function drawStaff(q, colors, labels){
     var cols = q.staff.map(function(col){
       return col.map(function(p){ return {p:p, pos:T.staffPos(p, q.clef), acc:T.accidentalIn(p, q.fifths)}; })
         .sort(function(a,b){ return a.pos - b.pos; });
@@ -215,7 +244,7 @@ window.__addMusic = function(o){
     var y = function(pos){ return 6 + (hi - pos) * H; };
     // 列の置き方を先に決める。臨時記号は上から置き、近い高さ（6 位置未満）に先客がいれば 1 つ左の段へ。
     //   段の数だけ列の左を空けるので、臨時記号の多い和音でも音部記号や前の列に重ならない
-    var KEY0 = 54, KEYW = 12, ACCW = 12, colW = q.staff.length > 2 ? 40 : 58;
+    var KEY0 = 54, KEYW = 12, ACCW = 12, colW = labels ? (q.staff.length > 10 ? 40 : 54) : q.staff.length > 2 ? 40 : 58;
     var cursor = KEY0 + sig.length * KEYW;
     cols.forEach(function(c){
       var placed = [];
@@ -231,7 +260,7 @@ window.__addMusic = function(o){
       c.cx = cursor + lanes * ACCW + colW/2;
       cursor = c.cx + colW/2;
     });
-    var width = Math.max(cursor + 16, 160), height = (hi - lo) * H + 12;
+    var width = Math.max(cursor + 16, 160), height = (hi - lo) * H + 12 + (labels ? 18 : 0);
     var s = svg("svg", {viewBox:"0 0 "+width+" "+height, width:width*1.6, height:height*1.6, role:"img"});
     for (var i = 0; i <= 8; i += 2) s.appendChild(svg("line", {x1:4, x2:width-4, y1:y(i), y2:y(i), stroke:"#1b1b1b", "stroke-width":1}));
     var cl = T.clef(q.clef);
@@ -263,6 +292,8 @@ window.__addMusic = function(o){
         if (n.acc != null)
           s.appendChild(svg("text", {x:cx - 18 - n.lane*ACCW, y:accY(n.pos, n.acc), "font-size":30, fill:color, "text-anchor":"middle"}, ACC[n.acc]));
       }
+      if (labels && labels[ci])
+        s.appendChild(svg("text", {x:cx, y:(hi - lo) * H + 26, "font-size":11, fill:"#1b1b1b", "text-anchor":"middle", "class":"lbl"}, labels[ci]));
     });
     return s;
   }
@@ -288,6 +319,13 @@ window.__addMusic = function(o){
       b.onclick = function(){ state.sys = x.id; save(); renderHome(); };
       sc.appendChild(b);
     });
+    var so = $("soundChips"); so.innerHTML = "";
+    if (!S.available()) so.appendChild(el("span","muted","このブラウザでは音を出せません"));
+    else SOUND_MODES.forEach(function(x){
+      var b = el("button","chip"+(state.sound===x.id?" on":""), x.label);
+      b.onclick = function(){ state.sound = x.id; save(); renderHome(); };
+      so.appendChild(b);
+    });
 
     var box = $("groups"); box.innerHTML = "";
     GROUPS.forEach(function(gr){
@@ -302,12 +340,65 @@ window.__addMusic = function(o){
         b.appendChild(t);
         b.appendChild(el("span",null,r.lead));
         b.appendChild(el("span",null,statusLine(st)));
-        b.onclick = function(){ start(r); };
+        b.onclick = function(){ openIntro(r); };
         card.appendChild(b);
       });
       box.appendChild(card);
     });
   }
+
+  // ---- 要点（範囲の前のクッション。計画 48-1 第6段） ----
+  //   上に「はじめる」、その下に範囲の見本（出題.js の preview）と、まとまりの要点（データの intro）
+  function openIntro(r){ cur = {range:r}; show("intro"); }
+  function hasStaff(q){ return q.staff.length || q.type === "keysig" && q.dir === "read"; }
+  function exampleEl(q, caption){
+    var w = el("div","ex"), head = el("div","dhead");
+    head.appendChild(el("span","muted",caption || ""));
+    if (S.available()){ var b = el("button","btn sm play","▶ 音"); b.onclick = function(){ playQ(q); }; head.appendChild(b); }
+    w.appendChild(head);
+    if (hasStaff(q)){ var st = el("div","staff"); st.appendChild(drawStaff(q, null, D.columnLabels(q, state.sys))); w.appendChild(st); }
+    return w;
+  }
+  function tableEl(t){
+    var tb = el("table","it"), tr = el("tr");
+    t.head.forEach(function(h){ tr.appendChild(el("th",null,h)); });
+    tb.appendChild(tr);
+    t.rows.forEach(function(row){
+      var r = el("tr");
+      row.forEach(function(c){ r.appendChild(el("td",null,c)); });
+      tb.appendChild(r);
+    });
+    return tb;
+  }
+  function renderParts(box, parts){
+    parts.forEach(function(p){
+      if (typeof p === "string") box.appendChild(el("p","ip",p));
+      else if (p.list){ var ul = el("ul","more"); p.list.forEach(function(t){ ul.appendChild(el("li",null,t)); }); box.appendChild(ul); }
+      else if (p.table) box.appendChild(tableEl(D.table(p, state.sys)));
+      else if (p.head) box.appendChild(tableEl(p));
+      else if (p.staff) box.appendChild(exampleEl(D.exampleQ(p.staff), p.staff.caption));
+    });
+  }
+  function renderIntro(r){
+    $("iTitle").textContent = r.title;
+    $("iSub").textContent = r.group.title + " › " + r.lead;
+    $("iStatus").textContent = statusLine(D.status(logOf(r.id), goal()));
+    $("startBtn").textContent = "はじめる（" + PORTAL.session + " 問）";
+    var pv = D.preview(r), box = $("iPrev"); box.innerHTML = "";
+    if (pv.type === "example"){
+      $("iPrevHead").textContent = "この範囲の音";
+      box.appendChild(exampleEl(pv, pv.caption));
+    } else {
+      $("iPrevHead").textContent = "例題";
+      box.appendChild(exampleEl(pv, ""));
+      box.appendChild(el("p","pq",askText(pv)));
+      box.appendChild(el("p","pa","答え: " + correctText(pv)));
+    }
+    $("iBodyHead").textContent = r.group.title + "の要点";
+    var body = $("iBody"); body.innerHTML = "";
+    renderParts(body, r.group.intro || []);
+  }
+  $("startBtn").onclick = function(){ start(cur.range); };
 
   // ---- 出題 ----
   var cur = null, rand = D.rng(Date.now() & 0x7fffffff);
@@ -346,8 +437,8 @@ window.__addMusic = function(o){
     $("dProg").style.width = (100*cur.n/total)+"%";
     $("dRange").textContent = r.group.title+" › "+r.title;
     var st = $("dStaff"); st.innerHTML = "";
-    if (q.staff.length || q.type === "keysig" && q.dir === "read") st.appendChild(drawStaff(q, q.type==="melody" ? melodyColors(q) : null));
-    st.classList.toggle("hidden", !(q.staff.length || q.type === "keysig" && q.dir === "read"));
+    if (hasStaff(q)) st.appendChild(drawStaff(q, q.type==="melody" ? melodyColors(q) : null));
+    st.classList.toggle("hidden", !hasStaff(q));
     $("dAsk").textContent = askText(q);
     var box = $("dChoices"); box.innerHTML = "";
     var labels = q.choices.map(function(id){ return D.label(q, id, state.sys); });
@@ -361,7 +452,13 @@ window.__addMusic = function(o){
     });
     $("dFb").textContent = ""; $("dFb").className = "fb";
     $("nextBtn").classList.add("hidden");
+    $("playBtn").classList.toggle("hidden", !S.available());
+    if (state.sound === "always") playQ(q);
   }
+  // ---- 音（何を鳴らすかは 出題.js の sound、鳴らすのは 音.js） ----
+  function playQ(q){ S.play(D.sound(q)); }
+  function playNotes(notes){ S.play([{t:0, d:0.6, notes:notes}]); }
+  $("playBtn").onclick = function(){ if (cur && cur.q) playQ(cur.q); };
   function mark(id, cls){
     var bs = $("dChoices").querySelectorAll(".choice");
     for (var i=0;i<bs.length;i++) if (bs[i].getAttribute("data-id") === id) bs[i].classList.add(cls);
@@ -372,7 +469,10 @@ window.__addMusic = function(o){
     if (q.type === "melody"){
       if (q.answer[cur.step] === id){
         cur.step++;
-        if (cur.step < q.answer.length){ $("dStaff").innerHTML = ""; $("dStaff").appendChild(drawStaff(q, melodyColors(q))); return; }
+        if (cur.step < q.answer.length){
+          if (state.sound !== "off") playNotes(q.staff[cur.step - 1]);
+          $("dStaff").innerHTML = ""; $("dStaff").appendChild(drawStaff(q, melodyColors(q))); return;
+        }
         settle(true, (Date.now()-cur.t0)/q.answer.length);
       } else {
         var at = cur.step;
@@ -391,6 +491,8 @@ window.__addMusic = function(o){
     var q = cur.q;
     cur.done = true;
     record(cur.range, q, ok, ms);
+    // 答えた後に、正しい音を鳴らして確かめる（メロディは全体を通して）
+    if (state.sound !== "off") playQ(q);
     cur.n++; cur.ms.push(ms);
     if (ok) cur.ok++; else cur.wrong[q.target] = (cur.wrong[q.target] || 0) + 1;
     if (q.type !== "melody"){
@@ -438,7 +540,8 @@ window.__addMusic = function(o){
   };
 
   // 検査（tests/test_music.js）が、組み立てた結果を本体から読めるようにする
-  window.__MUSIC = { PORTAL:PORTAL, GROUPS:GROUPS, RANGES:RANGES, state:state, drawStaff:drawStaff, targetLabel:targetLabel };
+  window.__MUSIC = { PORTAL:PORTAL, GROUPS:GROUPS, RANGES:RANGES, state:state, drawStaff:drawStaff, targetLabel:targetLabel,
+    renderIntro:renderIntro, SOUND_MODES:SOUND_MODES };
 
   show("home");
 })();

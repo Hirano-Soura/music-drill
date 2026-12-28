@@ -1,6 +1,6 @@
 window.__portalStatus({
  "id": "music",
- "updated": "2026-11-08",
+ "updated": "2026-12-29",
  "headline": "読譜ドリル 33 範囲",
  "sub": "オクターブごと／単音／調号／音程／メロディ／コード",
  "items": [
